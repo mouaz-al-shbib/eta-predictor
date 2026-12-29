@@ -1,0 +1,34 @@
+# temp python files
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Virtual environments
+.venv/
+venv/
+env/
+.env
+.env.*
+
+# temp notebooks
+notebooks/.ipynb_checkpoints/
+
+# IDE Settings
+.idea/
+.vscode/
+
+# Local data and trained models
+data/*
+!data/.gitkeep
+*.joblib
+*.pkl
+
+# Build and test output
+*.egg-info/
+build/
+dist/
+.coverage
+.pytest_cache/
+.ruff_cache/
+
