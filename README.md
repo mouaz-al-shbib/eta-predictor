@@ -51,6 +51,48 @@ The commands shown for Docker work here too: replace `docker compose run --rm cl
 | [`examples/quickstart.py`](examples/quickstart.py) | Cleaning, training and predicting from Python |
 | [`examples/custom_route.py`](examples/custom_route.py) | Adding your own route and drawing a map |
 
+## Project structure
+
+```text
+eta-predictor/
+├── .github/workflows/
+│   ├── ci.yml               lint, tests on three systems, Docker build
+│   └── release.yml          publishes images and package from a version tag
+├── data/                    your own files, ignored by git
+├── docker/
+│   └── start-gui.sh         runs the desktop application in the browser
+├── docs/                    images for this README
+├── examples/
+│   ├── quickstart.py        clean, train and predict
+│   └── custom_route.py      add your own route
+├── src/eta_predictor/
+│   ├── config.py            routes and ports
+│   ├── cleaning.py          load and clean AIS reports
+│   ├── geo.py               distances and directions
+│   ├── features.py          model inputs
+│   ├── modeling.py          train, evaluate, save and predict
+│   ├── synthetic.py         artificial AIS data
+│   ├── maps.py              trip and position maps
+│   ├── cli.py               command line
+│   └── gui.py               desktop application
+├── tests/                   automated tests
+├── compose.yaml             Docker services
+├── Dockerfile               command-line and desktop images
+└── pyproject.toml           dependencies and tool settings
+```
+
+How the parts work together:
+
+```mermaid
+flowchart LR
+    A[AIS file or demo data] --> B[cleaning.py]
+    B --> C[features.py]
+    C --> D[modeling.py]
+    D --> E[Predicted arrival]
+    F[gui.py / cli.py] -.-> B
+    F -.-> D
+```
+
 ## How it works
 
 1. **Clean** (`cleaning.py`): unify values that must be constant within a trip, drop
