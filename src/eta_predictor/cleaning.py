@@ -172,14 +172,13 @@ def clean_trips(
         clean_course,
         clean_heading,
     ]
-    if route is not None:
-        steps.append(lambda frame: filter_route(frame, route, radius_km))
     for step in steps:
         before = len(df)
         df = step(df)
-        name = getattr(step, "__name__", "")
-        name = "filter_route" if name == "<lambda>" else name
-        logger.info("%s: kept %d of %d reports", name, len(df), before)
+        logger.info("%s: kept %d of %d reports", step.__name__, len(df), before)
+    if route is not None:
+        df = filter_route(df, route, radius_km)
+        logger.info("filter_route: kept %d reports", len(df))
     if df.empty:
         raise ValueError("No reports left after cleaning. Check the route and radius.")
     return df.reset_index(drop=True)
