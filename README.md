@@ -7,7 +7,7 @@ offers a desktop application, a command line and a Python API.
 Use it as a starting point for your own arrival-time project: it runs out of the box
 with artificial data, and routes, features and models are easy to add.
 
-![A trip shown in the desktop application](docs/trips.png)
+![Prediction with a time range in the desktop application](docs/prediction.png)
 
 ## Quick start with Docker
 
@@ -28,6 +28,17 @@ docker compose run --rm cli train demo.csv model.joblib
 docker compose run --rm cli predict model.joblib --lat 53.98 --lon 8.25 --speed 12 --departure 2024-01-01T08:00 --time 2024-01-01T11:00
 ```
 
+```text
+Arrival: 2024-01-01, between 16:38 and 17:25 (about: 17:03)
+```
+
+To predict several ships at once:
+
+```bash
+docker compose run --rm cli example-positions ships.csv
+docker compose run --rm cli predict-file model.joblib ships.csv result.csv
+```
+
 ## Quick start with Python
 
 Requires Python 3.11 or newer.
@@ -37,9 +48,11 @@ python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[gui]"
 
-eta-predictor demo-data data/demo.csv
 eta-predictor gui
 ```
+
+In the application, click **Load demo data**, then **Train**, and open the **Prediction**
+tab. Type a position or click on the map.
 
 The commands shown for Docker work here too: replace `docker compose run --rm cli` with
 `eta-predictor`. Leave out `[gui]` if you only need the command line.
@@ -70,7 +83,8 @@ eta-predictor/
 │   ├── cleaning.py          load and clean AIS reports
 │   ├── geo.py               distances and directions
 │   ├── features.py          model inputs
-│   ├── modeling.py          train, evaluate, save and predict
+│   ├── modeling.py          train, evaluate and save models
+│   ├── prediction.py        arrival time and range for one or many ships
 │   ├── synthetic.py         artificial AIS data
 │   ├── maps.py              trip and position maps
 │   ├── cli.py               command line
@@ -88,9 +102,11 @@ flowchart LR
     A[AIS file or demo data] --> B[cleaning.py]
     B --> C[features.py]
     C --> D[modeling.py]
-    D --> E[Predicted arrival]
+    D --> E[prediction.py]
+    E --> G[Arrival time and range]
     F[gui.py / cli.py] -.-> B
     F -.-> D
+    F -.-> E
 ```
 
 ## How it works
@@ -102,9 +118,9 @@ flowchart LR
 2. **Build features** (`features.py`): position, speed, course, distance to both ports and
    time since departure, using only what is known at that moment.
 3. **Train and evaluate** (`modeling.py`): Extra Trees, Random Forest, Gradient Boosting,
-   AdaBoost and Linear Regression. Two or more models are combined by stacking.
-4. **Predict**: from the desktop application (`gui.py`), the command line (`cli.py`) or
-   Python.
+   AdaBoost and Linear Regression. Two or more models are also combined by stacking. The
+   model with the lowest error is used, and you can switch to another one.
+4. **Predict** (`prediction.py`): a time range and a best guess, for one ship or a file.
 
 ### Honest evaluation
 
@@ -113,14 +129,25 @@ would put near copies of the training data into the test set and make errors loo
 small. Models are therefore tested on complete trips they have never seen, and compared
 with a simple distance / speed estimate.
 
-Result of `train` on the default demo data, as mean absolute error in minutes:
+Average error of `train` on the default demo data, in minutes:
 
 | Distance / speed | Extra Trees | Random Forest | Stacking |
 |---|---|---|---|
-| 56.3 | 12.4 | 12.9 | 12.3 |
+| 56.7 | 12.7 | 13.1 | 13.4 |
 
 These vessels are artificial and behave more regularly than real ones. Expect larger
 errors on real data.
+
+### Time range
+
+The range comes from the errors on trips a model was not trained on. It aims to contain
+80% of arrivals. In practice expect a little less, especially with few trips.
+
+### Ship size and weather
+
+Both are optional inputs: tick them in the application or add
+`--extras "ship size" weather` to `train`. More inputs need more trips. With the 40 demo
+trips they make predictions worse, so always compare the error with and without them.
 
 ## Using your own data
 
@@ -133,13 +160,19 @@ Provide a CSV file with one row per report and these columns:
 | `StartLatitude`, `StartLongitude`, `EndLatitude`, `EndLongitude` | Ports |
 | `Latitude`, `Longitude` | Position in degrees |
 | `SOG`, `COG`, `TH` | Speed (knots), course and heading (degrees) |
+| `Length`, `Breadth`, `Draught` | Optional: ship size (metres) |
+| `WindSpeed`, `WaveHeight` | Optional: weather (knots, metres) |
+
+`eta-predictor demo-data example.csv` creates an example. For `predict-file`, only
+`Latitude`, `Longitude`, `SOG`, `StartTime` and `time` are required.
 
 Everything in `data/` is ignored by git, so your files stay on your computer.
 
 ## Limitations
 
 - A model only knows the route it was trained on.
-- Weather, tides, traffic and waiting times are not considered.
+- Tides, traffic and waiting times are not considered. Weather must be in your data; it is
+  not downloaded.
 - Only open model files you trust. Loading a `.joblib` file can run code.
 - Not intended for navigation.
 

@@ -12,6 +12,6 @@ Good first contributions:
 
 - a new route in `src/eta_predictor/config.py`, with waypoints in `synthetic.py`
 - a new model in `make_model` in `src/eta_predictor/modeling.py`
-- a new feature in `src/eta_predictor/features.py`, such as weather or vessel size
+- a new feature in `src/eta_predictor/features.py`, such as tides or the time of day
 
 Never commit real AIS files unless their license allows it.
