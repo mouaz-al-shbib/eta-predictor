@@ -1,0 +1,21 @@
+services:
+  # docker compose up gui, then open http://localhost:6080/vnc.html?autoconnect=1
+  gui:
+    build:
+      context: .
+      target: gui
+    init: true
+    shm_size: 512m
+    ports:
+      - "127.0.0.1:6080:6080" # this computer only: the screen has no password
+    volumes:
+      - ./data:/data
+
+  # docker compose run --rm cli --help
+  cli:
+    build:
+      context: .
+      target: cli
+    profiles: [cli]
+    volumes:
+      - ./data:/data

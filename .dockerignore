@@ -1,0 +1,10 @@
+# Send only what the image needs, so local data never ends up in it.
+*
+!src
+!docker
+!examples
+!pyproject.toml
+!README.md
+!LICENSE
+**/__pycache__
+**/*.egg-info
