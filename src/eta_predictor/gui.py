@@ -9,6 +9,7 @@ from pathlib import Path
 import folium
 import pandas as pd
 from PySide6.QtCore import QDateTime, QThread, QUrl, Signal
+from PySide6.QtQuickWidgets import QQuickWidget
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
@@ -107,6 +108,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.route_box)
         layout.addWidget(self.tabs)
         self.setCentralWidget(content)
+        # Without this, Qt replaces the whole window when the first map appears, which looks
+        # like a restart. A hidden Quick widget prepares the window for maps from the start.
+        QQuickWidget(self).hide()
         self.route_box.currentIndexChanged.connect(self._reset)
         self._refresh()
 
