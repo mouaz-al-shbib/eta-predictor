@@ -42,6 +42,13 @@ def test_stack_beats_baseline(model):
     assert errors[STACK] < errors[BASELINE]
 
 
+def test_results_are_readable_and_sorted(model):
+    table = model.results_table()
+    assert "MAE_min" not in table.columns
+    assert table["Average error (min)"].is_monotonic_increasing
+    assert model.average_error == model.metrics.set_index("Model").loc[STACK, "MAE_min"]
+
+
 def test_single_model_is_not_stacked(features):
     assert train(features, ["LinearRegression"], max_rows=50).name == "LinearRegression"
 

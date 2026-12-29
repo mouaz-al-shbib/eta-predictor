@@ -42,8 +42,9 @@ def _train(args) -> None:
     raw = load_ais_csv(args.input)
     df = build_features(clean_trips(raw, ROUTES[args.route], args.radius))
     model = train(df, args.models, max_rows=args.max_rows, seed=args.seed)
-    print("Error on trips the model has never seen:")
-    print(model.metrics.to_string(index=False, float_format="%.1f"))
+    print("Results on trips the model has never seen (lower is better):")
+    print(model.results_table().to_string(index=False, float_format="%.1f"))
+    print(f"Predictions are off by about {model.average_error:.0f} minutes on average.")
     print(f"Saved {model.name} model to {model.save(args.output)}")
 
 

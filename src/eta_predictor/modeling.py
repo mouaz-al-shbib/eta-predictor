@@ -29,7 +29,7 @@ from eta_predictor.geo import KM_PER_NAUTICAL_MILE, initial_bearing
 logger = logging.getLogger(__name__)
 
 STACK = "Stacking"
-BASELINE = "Baseline (distance / speed)"
+BASELINE = "Simple estimate (distance / speed)"
 MODEL_NAMES = (
     "ExtraTrees",
     "RandomForest",
@@ -64,6 +64,17 @@ class TrainedModel:
     name: str
     metrics: pd.DataFrame
     sklearn_version: str = sklearn.__version__
+
+    @property
+    def average_error(self) -> float:
+        """Average error of this model on unseen trips, in minutes."""
+        return float(self.metrics.set_index("Model").loc[self.name, "MAE_min"])
+
+    def results_table(self) -> pd.DataFrame:
+        """Metrics with readable column names, best model first."""
+        return self.metrics.sort_values("MAE_min").rename(
+            columns={"MAE_min": "Average error (min)", "RMSE_min": "Error with outliers (min)"}
+        )
 
     def save(self, path: str | Path) -> Path:
         path = Path(path)

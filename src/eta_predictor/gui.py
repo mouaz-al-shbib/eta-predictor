@@ -136,7 +136,7 @@ class MainWindow(QMainWindow):
         self.train_button.clicked.connect(self._train)
         self.save_button = QPushButton("Save model…")
         self.save_button.clicked.connect(self._save_model)
-        self.metrics_label = QLabel()
+        self.metrics_label = QLabel(wordWrap=True)
         training = QGroupBox("2. Training (two or more models are combined)")
         box = QVBoxLayout(training)
         for name, check in self.model_checks.items():
@@ -263,8 +263,13 @@ class MainWindow(QMainWindow):
 
     def _model_ready(self, model: TrainedModel) -> None:
         self.model = model
-        table = model.metrics.to_html(index=False, border=0, float_format="%.1f")
-        self.metrics_label.setText(f"Error on unseen trips, in minutes:{table}")
+        table = model.results_table().to_html(index=False, border=0, float_format="%.0f")
+        table = table.replace("<th>", '<th align="left" style="padding-right: 24px">')
+        self.metrics_label.setText(
+            f"<b>Predictions are off by about {model.average_error:.0f} minutes on average.</b>"
+            f"<br>Tested on trips the model has never seen. Used for predictions: {model.name}."
+            f"<br>{table}Lower is better. The second column gives large mistakes more weight."
+        )
 
     def _save_model(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Save model", "", "Model (*.joblib)")

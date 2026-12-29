@@ -55,6 +55,7 @@ def test_load_train_predict(window, raw, tmp_path):
         check.setChecked(name == "LinearRegression")
     window._train()
     wait(window)
+    assert "minutes on average" in window.metrics_label.text()
     window._predict()
     assert "remaining" in window.result_label.text()
     assert window.errors == []
