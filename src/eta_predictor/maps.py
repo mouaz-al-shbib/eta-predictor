@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import folium
 import pandas as pd
+from branca.element import MacroElement, Template
 
 from eta_predictor.config import Route
 
@@ -39,8 +40,33 @@ def trip_map(trip: pd.DataFrame, route: Route, max_points: int = 300) -> folium.
     return chart
 
 
+class _MovableMarker(MacroElement):
+    """A marker that follows clicks and can be moved from Python.
+
+    The page title carries the clicked position to the application.
+    """
+
+    _template = Template("""
+        {% macro script(this, kwargs) %}
+        var position = L.marker([{{ this.latitude }}, {{ this.longitude }}])
+            .bindTooltip("Current position").addTo({{ this._parent.get_name() }});
+        window.setPosition = function (lat, lon) { position.setLatLng([lat, lon]); };
+        {{ this._parent.get_name() }}.on("click", function (event) {
+            var point = event.latlng.wrap();
+            position.setLatLng(point);
+            document.title = "position:" + point.lat.toFixed(4) + "," + point.lng.toFixed(4);
+        });
+        {% endmacro %}
+    """)
+
+    def __init__(self, latitude: float, longitude: float):
+        super().__init__()
+        self.latitude = float(latitude)
+        self.longitude = float(longitude)
+
+
 def position_map(latitude: float, longitude: float, route: Route) -> folium.Map:
-    """Draw the current position between the route's ports."""
+    """Draw the current position; clicking the map moves it."""
     chart = _route_map(route, [(latitude, longitude)])
-    folium.Marker((latitude, longitude), tooltip="Current position").add_to(chart)
+    _MovableMarker(latitude, longitude).add_to(chart)
     return chart

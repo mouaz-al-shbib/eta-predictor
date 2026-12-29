@@ -19,8 +19,8 @@ route = Route(
 )
 
 reports = build_features(clean_trips(generate_trips(route, trips=15), route, radius_km=10))
-model = train(reports, ["LinearRegression"])
-print(model.metrics.to_string(index=False, float_format="%.1f"))
+model = train(reports, ["LinearRegression"], extras=["ship size"], route=route)
+print(model.results_table().to_string(index=False, float_format="%.1f"))
 
 path = Path(tempfile.gettempdir()) / "eta-predictor-trip.html"
 trip_map(reports[reports["TripID"] == 1], route).save(str(path))

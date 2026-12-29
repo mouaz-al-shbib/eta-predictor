@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import joblib
@@ -16,19 +16,19 @@ from sklearn.ensemble import (
     ExtraTreesRegressor,
     GradientBoostingRegressor,
     RandomForestRegressor,
-    StackingRegressor,
 )
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error
-from sklearn.model_selection import GroupKFold, GroupShuffleSplit
+from sklearn.model_selection import GroupKFold, GroupShuffleSplit, cross_val_predict
 
 from eta_predictor.config import Route
-from eta_predictor.features import FEATURES, TARGET, add_course_and_distance
-from eta_predictor.geo import KM_PER_NAUTICAL_MILE, initial_bearing
+from eta_predictor.features import EXTRAS, FEATURES, TARGET, available_extras
+from eta_predictor.geo import KM_PER_NAUTICAL_MILE
 
 logger = logging.getLogger(__name__)
 
 STACK = "Stacking"
+RANGE = 0.8  # intended share of arrivals in the range; expect slightly fewer in practice
 BASELINE = "Simple estimate (distance / speed)"
 MODEL_NAMES = (
     "ExtraTrees",
@@ -58,17 +58,24 @@ def make_model(name: str, seed: int = 42):
 
 @dataclass
 class TrainedModel:
-    """A fitted estimator together with how it was evaluated."""
+    """All fitted estimators together with how they performed on unseen trips."""
 
-    estimator: object
-    name: str
+    estimators: dict[str, object]
     metrics: pd.DataFrame
-    sklearn_version: str = sklearn.__version__
+    features: list[str]
+    defaults: dict[str, float]  # used when an optional input is missing
+    ranges: dict[str, pd.DataFrame]  # see error_ranges
+    route: str | None = None
+    sklearn_version: str = field(default=sklearn.__version__)
 
     @property
-    def average_error(self) -> float:
-        """Average error of this model on unseen trips, in minutes."""
-        return float(self.metrics.set_index("Model").loc[self.name, "MAE_min"])
+    def best(self) -> str:
+        """Name of the model with the lowest average error."""
+        return min(self.estimators, key=self.average_error)
+
+    def average_error(self, name: str) -> float:
+        """Average error on unseen trips, in minutes."""
+        return float(self.metrics.set_index("Model").loc[name, "MAE_min"])
 
     def results_table(self) -> pd.DataFrame:
         """Metrics with readable column names, best model first."""
@@ -88,6 +95,8 @@ class TrainedModel:
         model = joblib.load(path)
         if not isinstance(model, TrainedModel):
             raise ValueError(f"{path} was not saved by eta-predictor")
+        if "estimators" not in vars(model):
+            raise ValueError(f"{path} was saved by an older version. Please train again.")
         if model.sklearn_version != sklearn.__version__:
             logger.warning(
                 "Model was trained with scikit-learn %s, but %s is installed",
@@ -124,103 +133,111 @@ def _baseline(train: pd.DataFrame, test: pd.DataFrame) -> np.ndarray:
     return (test["DistanceFromEnd"] / max(speed_kmh, 0.1) * 3600).to_numpy()
 
 
-def _xy(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    """Return model inputs and the target."""
-    return df[FEATURES].to_numpy(), df[TARGET].to_numpy()
-
-
-def train_single(name: str, train_df: pd.DataFrame, seed: int = 42):
+def train_single(name: str, x: np.ndarray, y: np.ndarray, seed: int = 42):
     """Train one model."""
-    logger.info("Training %s on %d reports", name, len(train_df))
-    return make_model(name, seed).fit(*_xy(train_df))
+    logger.info("Training %s on %d reports", name, len(x))
+    return make_model(name, seed).fit(x, y)
 
 
-def train_stack(names: Sequence[str], train_df: pd.DataFrame, seed: int = 42):
-    """Combine several models with a linear model on top."""
-    logger.info("Training stacked model")
-    folds = min(5, train_df["TripID"].nunique())
-    if folds < 2:
-        raise ValueError("Stacking needs at least two training trips")
-    # Folds must respect trips too, otherwise the meta-model learns from leaked data.
-    cv = list(GroupKFold(folds).split(train_df, groups=train_df["TripID"]))
-    models = [(name, make_model(name, seed)) for name in names]
-    return StackingRegressor(models, LinearRegression(), cv=cv).fit(*_xy(train_df))
+@dataclass
+class StackedModel:
+    """Several fitted models whose predictions are combined by a linear model."""
+
+    models: list
+    combiner: LinearRegression
+
+    def predict(self, x: np.ndarray) -> np.ndarray:
+        return self.combiner.predict(np.column_stack([model.predict(x) for model in self.models]))
 
 
-def evaluate(estimators: dict, train_df: pd.DataFrame, test_df: pd.DataFrame) -> pd.DataFrame:
-    """Compare the baseline and all estimators on the test trips."""
-    x_test, y_test = _xy(test_df)
-    scores = [_score(BASELINE, y_test, _baseline(train_df, test_df))]
-    scores += [_score(name, y_test, model.predict(x_test)) for name, model in estimators.items()]
-    return pd.DataFrame(scores)
+def predict_unseen(name: str, x: np.ndarray, y: np.ndarray, trips, seed: int = 42) -> np.ndarray:
+    """Predict every training trip with a model that was trained without that trip."""
+    logger.info("Cross-validating %s", name)
+    folds = GroupKFold(min(5, len(np.unique(trips))))
+    return cross_val_predict(make_model(name, seed), x, y, groups=trips, cv=folds)
+
+
+def error_ranges(predicted: np.ndarray, actual: np.ndarray, trips: np.ndarray) -> pd.DataFrame:
+    """Return the usual error range for short to long remaining times, in seconds.
+
+    For each remaining time, every trip counts once with its closest report. Reports of
+    one trip share the same error, so counting them all would make ranges too narrow.
+    """
+    df = pd.DataFrame({"trip": trips, "error": actual - predicted, "predicted": predicted})
+    count = df["trip"].nunique()
+    # With few trips the outermost ones must be included to reach the intended share.
+    tail = max(0.0, np.floor((count + 1) * (1 - RANGE) / 2) - 1) / max(count - 1, 1)
+    rows = []
+    for remaining in np.unique(np.quantile(predicted, np.linspace(0, 1, 25))):
+        distance = (df["predicted"] - remaining).abs()
+        closest = df.loc[distance.groupby(df["trip"]).idxmin(), "error"]
+        rows.append((remaining, closest.quantile(tail), closest.quantile(1 - tail)))
+    return pd.DataFrame(rows, columns=["remaining", "low", "high"])
+
+
+def select_features(df: pd.DataFrame, extras: Sequence[str]) -> list[str]:
+    """Return the standard features plus the requested optional ones."""
+    features = list(FEATURES)
+    for extra in extras:
+        if extra not in available_extras(df):
+            raise ValueError(f"The data has no {extra}: needs {', '.join(EXTRAS[extra])}")
+        features += EXTRAS[extra]
+    return features
 
 
 def train(
     df: pd.DataFrame,
     models: Sequence[str] = DEFAULT_MODELS,
+    extras: Sequence[str] = (),
+    route: Route | None = None,
     test_size: float = 0.2,
     max_rows: int | None = None,
     seed: int = 42,
 ) -> TrainedModel:
-    """Split, train and evaluate; two or more models are combined by stacking.
+    """Split, train and evaluate; two or more models are also combined by stacking.
 
-    ``max_rows`` limits the training rows, which saves time on large datasets.
-    The test set is never reduced.
+    ``extras`` adds optional inputs, see ``features.EXTRAS``. ``max_rows`` limits the
+    training rows, which saves time on large datasets. The test set is never reduced.
     """
     if not models:
         raise ValueError("Select at least one model")
+    features = select_features(df, extras)
     train_df, test_df = split_by_trip(df, test_size, seed)
     if max_rows and len(train_df) > max_rows:
         train_df = train_df.sample(max_rows, random_state=seed)
+    defaults = train_df[features].median()
+    x_train = train_df[features].fillna(defaults).to_numpy()
+    x_test = test_df[features].fillna(defaults).to_numpy()
+    y_train, y_test = train_df[TARGET].to_numpy(), test_df[TARGET].to_numpy()
 
-    estimators = {name: train_single(name, train_df, seed) for name in models}
+    trips = train_df["TripID"].to_numpy()
+    if len(np.unique(trips)) < 2:
+        raise ValueError("At least three trips are needed to train and test a model")
+
+    estimators = {name: train_single(name, x_train, y_train, seed) for name in models}
+    unseen = {name: predict_unseen(name, x_train, y_train, trips, seed) for name in models}
     if len(models) > 1:
-        estimators[STACK] = train_stack(models, train_df, seed)
-    final = STACK if len(models) > 1 else models[0]
-    return TrainedModel(estimators[final], final, evaluate(estimators, train_df, test_df))
+        # The combiner must learn from unseen trips, otherwise it trusts overfitted models.
+        inputs = np.column_stack(list(unseen.values()))
+        combiner = LinearRegression().fit(inputs, y_train)
+        estimators[STACK] = StackedModel(list(estimators.values()), combiner)
+        unseen[STACK] = combiner.predict(inputs)
 
-
-def predict_remaining(
-    model: TrainedModel,
-    route: Route,
-    latitude: float,
-    longitude: float,
-    departure: pd.Timestamp,
-    now: pd.Timestamp,
-    speed: float,
-    course: float | None = None,
-    mean_speed: float | None = None,
-    direction_change: float = 0.0,
-) -> pd.Timedelta:
-    """Predict the remaining travel time for one vessel position.
-
-    ``speed`` and ``mean_speed`` are in knots. Without a course, the vessel is assumed
-    to head straight for its destination.
-    """
-    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
-        raise ValueError("Latitude or longitude is out of range")
-    if speed < 0:
-        raise ValueError("Speed must not be negative")
-    if now < departure:
-        raise ValueError("Departure must not be later than the current time")
-    if course is None:
-        course = initial_bearing(latitude, longitude, *route.end)
-    report = pd.DataFrame(
-        {
-            "Latitude": [latitude],
-            "Longitude": [longitude],
-            "SOG": [speed],
-            "COG": [course],
-            "DirectionChange": [direction_change],
-            "Mean_SOG": [speed if mean_speed is None else mean_speed],
-            "StartLatitude": route.start[0],
-            "StartLongitude": route.start[1],
-            "EndLatitude": route.end[0],
-            "EndLongitude": route.end[1],
-            "StartTime": [departure],
-            "time": [now],
-        }
+    scores = [_score(BASELINE, y_test, _baseline(train_df, test_df))]
+    ranges = {}
+    for name, estimator in estimators.items():
+        predicted = estimator.predict(x_test)
+        scores.append(_score(name, y_test, predicted))
+        ranges[name] = error_ranges(
+            np.concatenate([unseen[name], predicted]),
+            np.concatenate([y_train, y_test]),
+            np.concatenate([trips, test_df["TripID"]]),
+        )
+    return TrainedModel(
+        estimators=estimators,
+        metrics=pd.DataFrame(scores),
+        features=features,
+        defaults=defaults.to_dict(),
+        ranges=ranges,
+        route=route.key if route else None,
     )
-    features = add_course_and_distance(report)[FEATURES].to_numpy()
-    seconds = max(0.0, float(model.estimator.predict(features)[0]))
-    return pd.Timedelta(seconds=round(seconds))

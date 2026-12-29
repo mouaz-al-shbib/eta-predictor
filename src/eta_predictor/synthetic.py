@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from eta_predictor.config import Route
+from eta_predictor.features import EXTRA_COLUMNS
 from eta_predictor.geo import KM_PER_NAUTICAL_MILE, haversine_km, initial_bearing
 
 # Rough sea lanes between the ports.
@@ -40,7 +41,10 @@ def generate_trips(
 
 
 def _voyage(route, path, milestones, number, rng, interval) -> pd.DataFrame:
-    cruise = rng.uniform(9, 17)
+    length = rng.uniform(90, 250)
+    wind = rng.uniform(2, 30)
+    # Larger ships sail faster; strong wind slows every ship down.
+    cruise = 9 + (length - 90) / 20 - wind / 12 + rng.normal(0, 0.8)
     distance, travelled, speeds = 0.0, [], []
     drift = 0.0
     while distance < milestones[-1]:
@@ -77,10 +81,23 @@ def _voyage(route, path, milestones, number, rng, interval) -> pd.DataFrame:
             "Latitude": (latitude + rng.normal(0, 0.002, n)).round(4),
             "Longitude": (longitude + rng.normal(0, 0.002, n)).round(4),
             "SOG": np.round(speeds, 1),
+            "Length": round(length),
+            "Breadth": round(length / 6.5),
+            "Draught": round(length / 22, 1),
+            "WindSpeed": np.clip(wind + rng.normal(0, 1, n), 0, None).round(1),
+            "WaveHeight": np.clip(wind / 10 + rng.normal(0, 0.1, n), 0, None).round(1),
             "COG": ((course + rng.normal(0, 2, n)) % 360).round(1) % 360,
             "TH": (course + rng.normal(0, 3, n)).round() % 360,
         }
     )
+
+
+def example_positions(route: Route, ships: int = 3) -> pd.DataFrame:
+    """Create an example file for predicting several ships at once."""
+    voyages = generate_trips(route, ships).drop_duplicates("ID").groupby("TripID")
+    rows = [voyage.iloc[len(voyage) // 3] for _, voyage in voyages]
+    columns = ["Name", "Latitude", "Longitude", "SOG", "COG", "StartTime", "time"]
+    return pd.DataFrame(rows)[[*columns, *EXTRA_COLUMNS]].reset_index(drop=True)
 
 
 def _add_defects(df: pd.DataFrame, rng) -> pd.DataFrame:

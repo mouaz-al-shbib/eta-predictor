@@ -26,6 +26,22 @@ FEATURES = [
 ]
 SPEED_WINDOW = 5  # reports
 
+# Optional inputs. They are only used on request and if the data contains them.
+EXTRAS = {
+    "ship size": ["Length", "Breadth", "Draught"],  # metres
+    "weather": ["WindSpeed", "WaveHeight"],  # knots, metres
+}
+EXTRA_COLUMNS = [column for columns in EXTRAS.values() for column in columns]
+
+
+def available_extras(df: pd.DataFrame) -> list[str]:
+    """Name the optional inputs for which every column contains values."""
+    return [
+        name
+        for name, columns in EXTRAS.items()
+        if all(column in df.columns and df[column].notna().any() for column in columns)
+    ]
+
 
 def add_course_and_distance(df: pd.DataFrame) -> pd.DataFrame:
     """Add the features that depend on a single report only."""

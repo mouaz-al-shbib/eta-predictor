@@ -12,15 +12,16 @@ import pandas as pd
 from eta_predictor import __version__
 from eta_predictor.cleaning import clean_trips, load_ais_csv
 from eta_predictor.config import ROUTES
-from eta_predictor.features import build_features
+from eta_predictor.features import EXTRA_COLUMNS, EXTRAS, build_features
 from eta_predictor.modeling import (
     DEFAULT_MODELS,
     MODEL_NAMES,
+    STACK,
     TrainedModel,
-    predict_remaining,
     train,
 )
-from eta_predictor.synthetic import generate_trips
+from eta_predictor.prediction import load_positions, predict_arrival, predict_file
+from eta_predictor.synthetic import example_positions, generate_trips
 
 
 def _write_csv(df: pd.DataFrame, path: Path) -> None:
@@ -39,17 +40,17 @@ def _clean(args) -> None:
 
 
 def _train(args) -> None:
-    raw = load_ais_csv(args.input)
-    df = build_features(clean_trips(raw, ROUTES[args.route], args.radius))
-    model = train(df, args.models, max_rows=args.max_rows, seed=args.seed)
+    route = ROUTES[args.route]
+    df = build_features(clean_trips(load_ais_csv(args.input), route, args.radius))
+    model = train(df, args.models, args.extras, route, max_rows=args.max_rows, seed=args.seed)
     print("Results on trips the model has never seen (lower is better):")
     print(model.results_table().to_string(index=False, float_format="%.1f"))
-    print(f"Predictions are off by about {model.average_error:.0f} minutes on average.")
-    print(f"Saved {model.name} model to {model.save(args.output)}")
+    print(f"Best model: {model.best}, off by {model.average_error(model.best):.0f} min on average")
+    print(f"Saved to {model.save(args.output)}")
 
 
 def _predict(args) -> None:
-    remaining = predict_remaining(
+    arrival = predict_arrival(
         TrainedModel.load(args.model),
         ROUTES[args.route],
         args.lat,
@@ -58,10 +59,27 @@ def _predict(args) -> None:
         now=args.time,
         speed=args.speed,
         course=args.course,
+        extras={
+            column: getattr(args, column)
+            for column in EXTRA_COLUMNS
+            if getattr(args, column) is not None
+        },
+        name=args.use,
     )
-    hours, minutes = divmod(round(remaining.total_seconds() / 60), 60)
-    print(f"Remaining: {hours} h {minutes} min")
-    print(f"Arrival:   {args.time + remaining:%Y-%m-%d %H:%M}")
+    print(f"Arrival: {arrival}")
+
+
+def _predict_file(args) -> None:
+    model = TrainedModel.load(args.model)
+    result = predict_file(model, ROUTES[args.route], load_positions(args.input), args.use)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    result.to_csv(args.output, index=False)
+    print(f"Saved {len(result)} predictions to {args.output}")
+
+
+def _example_positions(args) -> None:
+    example_positions(ROUTES[args.route]).to_csv(args.output, index=False)
+    print(f"Saved example positions to {args.output}")
 
 
 def _gui(args) -> None:
@@ -100,6 +118,9 @@ def build_parser() -> argparse.ArgumentParser:
     training.add_argument("output", type=Path, help="model file (.joblib)")
     training.add_argument("--radius", type=float, default=20, help="km around each port")
     training.add_argument("--models", nargs="+", choices=MODEL_NAMES, default=DEFAULT_MODELS)
+    training.add_argument(
+        "--extras", nargs="+", choices=EXTRAS, default=[], help="optional inputs in the data"
+    )
     training.add_argument("--max-rows", type=int, help="limit training rows to save time")
     training.add_argument("--seed", type=int, default=42)
 
@@ -111,6 +132,18 @@ def build_parser() -> argparse.ArgumentParser:
     predict.add_argument("--course", type=float, help="degrees")
     predict.add_argument("--departure", type=pd.Timestamp, required=True)
     predict.add_argument("--time", type=pd.Timestamp, default=pd.Timestamp.now())
+    for column in EXTRA_COLUMNS:
+        predict.add_argument(f"--{column.lower()}", dest=column, type=float, metavar="VALUE")
+
+    many = command("predict-file", _predict_file, "predict the arrival of every ship in a file")
+    many.add_argument("model", type=Path)
+    many.add_argument("input", type=Path)
+    many.add_argument("output", type=Path)
+    for sub in (predict, many):
+        sub.add_argument("--use", choices=[*MODEL_NAMES, STACK], help="default: the best model")
+
+    example = command("example-positions", _example_positions, "create a file for predict-file")
+    example.add_argument("output", type=Path)
 
     command("gui", _gui, "open the desktop application", with_route=False)
     return parser

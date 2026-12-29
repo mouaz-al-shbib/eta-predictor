@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from eta_predictor.config import Route
+from eta_predictor.features import EXTRA_COLUMNS, EXTRAS
 from eta_predictor.geo import KM_PER_NAUTICAL_MILE, haversine_km
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,11 @@ def load_ais_csv(path: str | Path) -> pd.DataFrame:
         df[column] = pd.to_datetime(df[column], errors="coerce", format="ISO8601")
     for column in NUMERIC_COLUMNS:
         df[column] = pd.to_numeric(df[column], errors="coerce").astype(float)
+    for column in df.columns.intersection(EXTRA_COLUMNS):
+        df[column] = pd.to_numeric(df[column], errors="coerce").astype(float)
+    # AIS sends 0 when the ship size is unknown.
+    for column in df.columns.intersection(EXTRAS["ship size"]):
+        df[column] = df[column].where(df[column] > 0)
     return df
 
 

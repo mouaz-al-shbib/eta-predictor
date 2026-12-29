@@ -1,33 +1,21 @@
 import joblib
-import pandas as pd
 import pytest
 
-from eta_predictor.features import FEATURES
+from eta_predictor.features import EXTRA_COLUMNS, FEATURES
 from eta_predictor.modeling import (
     BASELINE,
     MODEL_NAMES,
     STACK,
     TrainedModel,
     make_model,
-    predict_remaining,
     split_by_trip,
     train,
 )
-
-NOW = pd.Timestamp("2024-01-01 12:00")
 
 
 @pytest.fixture(scope="module")
 def model(features):
     return train(features, ["ExtraTrees", "LinearRegression"])
-
-
-class Recorder:
-    """Stands in for an estimator and remembers its input."""
-
-    def predict(self, x):
-        self.row = dict(zip(FEATURES, x[0], strict=True))
-        return [-5.0]
 
 
 def test_no_trip_is_in_both_train_and_test(features):
@@ -38,19 +26,23 @@ def test_no_trip_is_in_both_train_and_test(features):
 
 def test_stack_beats_baseline(model):
     errors = model.metrics.set_index("Model")["MAE_min"]
-    assert model.name == STACK
+    assert set(model.estimators) == {"ExtraTrees", "LinearRegression", STACK}
     assert errors[STACK] < errors[BASELINE]
+
+
+def test_best_model_has_the_lowest_error(model):
+    assert model.average_error(model.best) == min(map(model.average_error, model.estimators))
 
 
 def test_results_are_readable_and_sorted(model):
     table = model.results_table()
     assert "MAE_min" not in table.columns
     assert table["Average error (min)"].is_monotonic_increasing
-    assert model.average_error == model.metrics.set_index("Model").loc[STACK, "MAE_min"]
 
 
 def test_single_model_is_not_stacked(features):
-    assert train(features, ["LinearRegression"], max_rows=50).name == "LinearRegression"
+    model = train(features, ["LinearRegression"], max_rows=50)
+    assert list(model.estimators) == ["LinearRegression"]
 
 
 @pytest.mark.parametrize("name", MODEL_NAMES)
@@ -67,33 +59,37 @@ def test_invalid_training_input(features):
         train(features[features["TripID"] == 1])
 
 
-def test_saved_model_predicts_the_same(model, route, tmp_path):
+def test_saved_model_is_unchanged(model, features, tmp_path):
     loaded = TrainedModel.load(model.save(tmp_path / "models" / "m.joblib"))
-    args = (route, 53.98, 8.25, NOW - pd.Timedelta(hours=3), NOW, 12)
-    assert predict_remaining(loaded, *args) == predict_remaining(model, *args)
+    x = features[FEATURES].to_numpy()
+    assert loaded.best == model.best
+    assert loaded.estimators[STACK].predict(x) == pytest.approx(model.estimators[STACK].predict(x))
 
 
-def test_foreign_file_is_rejected(tmp_path):
-    joblib.dump({"a": 1}, tmp_path / "x.joblib")
+def test_foreign_and_outdated_files_are_rejected(tmp_path):
+    path = tmp_path / "x.joblib"
+    joblib.dump({"a": 1}, path)
     with pytest.raises(ValueError, match="not saved by"):
-        TrainedModel.load(tmp_path / "x.joblib")
+        TrainedModel.load(path)
+    joblib.dump(TrainedModel.__new__(TrainedModel), path)
+    with pytest.raises(ValueError, match="train again"):
+        TrainedModel.load(path)
 
 
-def test_prediction_features_match_training(route):
-    recorder = Recorder()
-    model = TrainedModel(recorder, "fake", pd.DataFrame())
-    remaining = predict_remaining(model, route, *route.end, NOW - pd.Timedelta(hours=2), NOW, 10)
-    assert remaining == pd.Timedelta(0)  # never negative
-    assert recorder.row["DistanceFromEnd"] == pytest.approx(0)
-    assert recorder.row["DistanceFromStart"] > 80
-    assert recorder.row["TimeFromStart"] == 7200
-    assert recorder.row["Mean_SOG"] == 10
+def test_extras_are_used_only_on_request(features):
+    plain = train(features, ["LinearRegression"])
+    extra = train(features, ["LinearRegression"], extras=["ship size", "weather"])
+    assert plain.features == FEATURES
+    assert set(extra.features) - set(FEATURES) == set(EXTRA_COLUMNS)
 
 
-@pytest.mark.parametrize(
-    "change", [{"latitude": 95}, {"speed": -1}, {"departure": NOW + pd.Timedelta(hours=1)}]
-)
-def test_invalid_prediction_input(route, change):
-    values = {"latitude": 54, "longitude": 8, "departure": NOW, "now": NOW, "speed": 10}
-    with pytest.raises(ValueError):
-        predict_remaining(None, route, **(values | change))
+def test_unavailable_extras_are_rejected(features):
+    with pytest.raises(ValueError, match="no weather"):
+        train(features.drop(columns="WindSpeed"), ["LinearRegression"], extras=["weather"])
+
+
+def test_missing_ship_size_is_filled(features):
+    df = features.copy()
+    df.loc[df["TripID"] <= 3, "Length"] = float("nan")
+    model = train(df, ["LinearRegression"], extras=["ship size"])
+    assert model.average_error("LinearRegression") < 500
